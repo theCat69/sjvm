@@ -32,6 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Security
 
+- Dependencies updated to resolve all known vulnerabilities reported by `cargo audit`, including `zip` 2.3 → 9 (symlink and setuid handling during extraction), `rustls`, `rustls-webpki`, `quinn-proto`, `serde_json` and `url`
 - `http`: 2 GiB maximum download size guard added to prevent archive bomb attacks
 - `use_cmd`: `print_local_env_commands` now validates path contains no shell metacharacters (`"`, `$`, backtick) before emitting eval-able output
 - `config`: `validate_no_traversal` now rejects relative paths in addition to `..` traversal and NUL bytes

@@ -75,8 +75,8 @@ pub(crate) fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<()>
 
 /// Extracts a `.zip` archive into `dest_dir`.
 ///
-/// Path traversal and symlink safety are enforced by `zip 2.3.0` via
-/// [`zip::ZipArchive::extract`].
+/// Path traversal and symlink safety are enforced by the `zip` crate (9.0.5 or
+/// later) via [`zip::ZipArchive::extract`].
 pub(crate) fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     let file = fs::File::open(archive_path)
         .with_context(|| format!("Failed to open zip archive: {}", archive_path.display()))?;
@@ -426,8 +426,12 @@ mod tests {
         let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
         for (name, data) in entries {
-            zip.start_file(*name, opts).expect("start zip file entry");
-            zip.write_all(data).expect("write zip entry data");
+            if name.ends_with('/') && data.is_empty() {
+                zip.add_directory(*name, opts).expect("add zip dir entry");
+            } else {
+                zip.start_file(*name, opts).expect("start zip file entry");
+                zip.write_all(data).expect("write zip entry data");
+            }
         }
         zip.finish().expect("finish zip archive");
     }
@@ -600,6 +604,72 @@ mod tests {
                 || msg.contains("invalid Zip archive"),
             "expected traversal error, got: {msg}"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_extract_zip_does_not_write_through_escaping_symlink() {
+        let dir = tmp_dir("zip_symlink_escape");
+        let archive = dir.join("evil.zip");
+        let dest = dir.join("dest");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&dest).expect("create dest dir");
+        std::fs::create_dir_all(&outside).expect("create outside dir");
+
+        let file = std::fs::File::create(&archive).expect("create zip file");
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.add_symlink("jdk/link", outside.to_str().unwrap(), opts)
+            .expect("add symlink");
+        zip.start_file("jdk/link/pwned.txt", opts)
+            .expect("start file");
+        zip.write_all(b"evil").expect("write entry");
+        zip.finish().expect("finish zip archive");
+
+        let _ = extract_zip(&archive, &dest);
+        assert!(
+            !outside.join("pwned.txt").exists(),
+            "extraction must never write outside the destination"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_extract_zip_keeps_executable_bit_but_drops_setuid() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tmp_dir("zip_setuid");
+        let archive = dir.join("setuid.zip");
+        let dest = dir.join("dest");
+        std::fs::create_dir_all(&dest).expect("create dest dir");
+
+        // `unix_permissions` masks out special bits, so patch the mode in the
+        // central directory by hand: external attributes, high 16 bits.
+        let file = std::fs::File::create(&archive).expect("create zip file");
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+        zip.start_file("java", opts).expect("start file");
+        zip.write_all(b"bin").expect("write entry");
+        zip.finish().expect("finish zip archive");
+        let mut bytes = std::fs::read(&archive).unwrap();
+        let header = bytes
+            .windows(4)
+            .position(|w| w == b"PK\x01\x02")
+            .expect("central directory header");
+        bytes[header + 40..header + 42].copy_from_slice(&0o104755u16.to_le_bytes());
+        std::fs::write(&archive, bytes).unwrap();
+
+        extract_zip(&archive, &dest).expect("should extract");
+        let mode = std::fs::metadata(dest.join("java"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o6000, 0, "setuid/setgid must be dropped: {mode:o}");
+        assert_ne!(mode & 0o100, 0, "executable bit must survive: {mode:o}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
