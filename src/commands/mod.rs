@@ -10,7 +10,8 @@ pub(crate) mod versions;
 
 /// Validates a version string for use with the `use` and `install` commands.
 ///
-/// Shared rules: not empty, max 64 characters, only alphanumeric or `-`, `.`, `_`.
+/// Shared rules: not empty, max 64 characters, only alphanumeric or `-`, `.`, `_`, `+`
+/// (`+` appears in upstream JDK directory names such as `jdk-21.0.2+13`).
 pub(crate) fn validate_version_string(s: &str) -> Result<(), String> {
     if s.is_empty() {
         return Err("version cannot be empty".to_owned());
@@ -20,10 +21,10 @@ pub(crate) fn validate_version_string(s: &str) -> Result<(), String> {
     }
     if !s
         .chars()
-        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_'))
+        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_' | '+'))
     {
         return Err(
-            "version contains illegal characters (only alphanumeric, '-', '.', '_' allowed)"
+            "version contains illegal characters (only alphanumeric, '-', '.', '_', '+' allowed)"
                 .to_owned(),
         );
     }
@@ -57,7 +58,13 @@ mod tests {
 
     #[test]
     fn test_validate_version_string_accepts_valid() {
-        for good in &["17", "temurin-21", "graalvm-ce-java17", "1.8.0_391"] {
+        for good in &[
+            "17",
+            "temurin-21",
+            "graalvm-ce-java17",
+            "1.8.0_391",
+            "jdk-21.0.2+13",
+        ] {
             assert!(
                 validate_version_string(good).is_ok(),
                 "expected ok for '{good}'"

@@ -31,7 +31,9 @@ pub(crate) fn vendor_to_str(vendor: &Vendor) -> &'static str {
 /// filtered by `vendor_filter`.
 ///
 /// Matching is done by checking whether the JDK directory name contains
-/// `version` as a substring. Vendor filtering rules:
+/// `version` as a substring. A directory whose name equals `version` exactly
+/// takes priority over substring matches, so `jdk-17` stays selectable when
+/// `jdk-17.0.1` is also installed. Vendor filtering rules:
 /// - JDK has `.sjvm-vendor` matching the filter → included
 /// - JDK has `.sjvm-vendor` NOT matching the filter → excluded
 /// - JDK has NO `.sjvm-vendor` (custom JDK) → always included
@@ -81,6 +83,12 @@ pub(crate) fn find_jdk_by_version_in_list(
         } else {
             matches.push(jdk.clone());
         }
+    }
+
+    // An exact directory name is unambiguous: drop the looser substring matches.
+    let is_exact = |jdk: &PathBuf| jdk_display_name(jdk) == version;
+    if matches.iter().any(is_exact) {
+        matches.retain(is_exact);
     }
     matches
 }
@@ -162,6 +170,30 @@ mod tests {
         let jdks = test_jdks();
         let result = find_jdk_by_version_in_list("temurin-17-jdk", &jdks, None);
         assert_eq!(result, vec![PathBuf::from("/usr/lib/jvm/temurin-17-jdk")]);
+    }
+
+    #[test]
+    fn test_find_jdk_by_version_exact_name_beats_substring() {
+        let jdks = vec![
+            PathBuf::from("/jvms/jdk-17"),
+            PathBuf::from("/jvms/jdk-17.0.1"),
+        ];
+        let result = find_jdk_by_version_in_list("jdk-17", &jdks, None);
+        assert_eq!(result, vec![PathBuf::from("/jvms/jdk-17")]);
+
+        // A partial name still returns every match.
+        assert_eq!(find_jdk_by_version_in_list("17", &jdks, None).len(), 2);
+    }
+
+    #[test]
+    fn test_find_jdk_by_version_keeps_all_identical_exact_names() {
+        let jdks = vec![
+            PathBuf::from("/a/jdk-17"),
+            PathBuf::from("/b/jdk-17"),
+            PathBuf::from("/b/jdk-17.0.1"),
+        ];
+        let result = find_jdk_by_version_in_list("jdk-17", &jdks, None);
+        assert_eq!(result, jdks[..2].to_vec());
     }
 
     #[test]
