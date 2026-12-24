@@ -351,14 +351,12 @@ fn handle_install_key(app: &mut App, key: KeyEvent) -> anyhow::Result<()> {
                             selected: new_sel,
                         };
                     }
-                    KeyCode::Enter => {
-                        if !versions.is_empty() {
-                            let version = versions[selected];
-                            let (tx, rx) = mpsc::channel::<CatalogEvent>();
-                            app.catalog_rx = Some(rx);
-                            spawn_catalog_fetch(vendor.clone(), version, tx);
-                            app.install = InstallState::FetchingArtifact { vendor, version };
-                        }
+                    KeyCode::Enter if !versions.is_empty() => {
+                        let version = versions[selected];
+                        let (tx, rx) = mpsc::channel::<CatalogEvent>();
+                        app.catalog_rx = Some(rx);
+                        spawn_catalog_fetch(vendor.clone(), version, tx);
+                        app.install = InstallState::FetchingArtifact { vendor, version };
                     }
                     _ => {}
                 }
