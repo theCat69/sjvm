@@ -3,7 +3,7 @@ mod commands;
 mod core;
 mod infra;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, builder::FalseyValueParser};
 use commands::list::list_versions;
 use commands::setup::setup;
 #[cfg(feature = "ui")]
@@ -15,6 +15,9 @@ use infra::config::config_path;
 #[derive(Parser)]
 #[command(name = "sjvm", version, about, long_about = None)]
 struct Cli {
+    /// Agent mode: never prompt; fail with an actionable error when a decision is needed
+    #[arg(long, global = true, env = "SJVM_AGENT", value_parser = FalseyValueParser::new())]
+    agent: bool,
     #[command(subcommand)]
     command: Commands,
 }
@@ -63,6 +66,9 @@ enum Commands {
         /// Name of the JDK directory to remove
         #[arg(value_name = "NAME")]
         name: String,
+        /// Delete without asking for confirmation (required in agent mode)
+        #[arg(short, long)]
+        yes: bool,
     },
     /// List available JDK versions from vendor APIs
     Versions {
@@ -101,6 +107,19 @@ enum ConfigCmd {
 fn validate_version(s: &str) -> Result<String, String> {
     commands::validate_version_string(s)?;
     Ok(s.to_owned())
+}
+
+/// Prints `error` to stderr and exits with status 1.
+///
+/// Agent mode prints the full cause chain, since the caller has no other way to
+/// find out what went wrong.
+fn exit_with_error(prefix: &str, error: &anyhow::Error, agent: bool) -> ! {
+    if agent {
+        eprintln!("❌ {prefix}{error:#}");
+    } else {
+        eprintln!("❌ {prefix}{error}");
+    }
+    std::process::exit(1);
 }
 
 #[cfg(test)]
@@ -212,10 +231,28 @@ mod tests {
     #[test]
     fn test_delete_command_parses() {
         let cli = Cli::try_parse_from(["sjvm", "delete", "jdk-21"]).expect("should parse");
-        if let Commands::Delete { name } = cli.command {
+        if let Commands::Delete { name, yes } = cli.command {
             assert_eq!(name, "jdk-21");
+            assert!(!yes);
         } else {
             panic!("expected Commands::Delete");
+        }
+    }
+
+    #[test]
+    fn test_delete_command_parses_yes_flag() {
+        for flag in ["--yes", "-y"] {
+            let cli =
+                Cli::try_parse_from(["sjvm", "delete", "jdk-21", flag]).expect("should parse");
+            assert!(matches!(cli.command, Commands::Delete { yes: true, .. }));
+        }
+    }
+
+    #[test]
+    fn test_agent_flag_is_accepted_before_and_after_subcommand() {
+        for args in [["sjvm", "--agent", "list"], ["sjvm", "list", "--agent"]] {
+            let cli = Cli::try_parse_from(args).expect("should parse");
+            assert!(cli.agent);
         }
     }
 
@@ -298,12 +335,12 @@ mod tests {
 
 fn main() {
     let cli = Cli::parse();
+    let agent = cli.agent;
 
     match cli.command {
         Commands::Setup => {
             if let Err(e) = setup() {
-                eprintln!("❌ Setup failed: {e}");
-                std::process::exit(1);
+                exit_with_error("Setup failed: ", &e, agent);
             }
         }
         Commands::Use {
@@ -312,19 +349,17 @@ fn main() {
             vendor,
         } => {
             let result = if local {
-                use_version_local(&version, vendor.as_ref())
+                use_version_local(&version, vendor.as_ref(), agent)
             } else {
-                use_version(&version, vendor.as_ref())
+                use_version(&version, vendor.as_ref(), agent)
             };
             if let Err(e) = result {
-                eprintln!("❌ {e}");
-                std::process::exit(1);
+                exit_with_error("", &e, agent);
             }
         }
         Commands::List => {
             if let Err(e) = list_versions() {
-                eprintln!("❌ List failed: {e}");
-                std::process::exit(1);
+                exit_with_error("List failed: ", &e, agent);
             }
         }
         Commands::Install {
@@ -342,21 +377,19 @@ fn main() {
                 arch.as_deref(),
                 force,
                 local_archive,
+                agent,
             ) {
-                eprintln!("❌ Install failed: {e}");
-                std::process::exit(1);
+                exit_with_error("Install failed: ", &e, agent);
             }
         }
-        Commands::Delete { name } => {
-            if let Err(e) = commands::delete::run_delete(&name) {
-                eprintln!("❌ Delete failed: {e}");
-                std::process::exit(1);
+        Commands::Delete { name, yes } => {
+            if let Err(e) = commands::delete::run_delete(&name, yes, agent) {
+                exit_with_error("Delete failed: ", &e, agent);
             }
         }
         Commands::Versions { vendor } => {
             if let Err(e) = commands::versions::run_versions(vendor.as_ref()) {
-                eprintln!("❌ Versions failed: {e}");
-                std::process::exit(1);
+                exit_with_error("Versions failed: ", &e, agent);
             }
         }
         Commands::Tag {
@@ -365,15 +398,19 @@ fn main() {
             force,
         } => {
             if let Err(e) = commands::tag::run_tag(&name, &vendor, force) {
-                eprintln!("❌ Tag failed: {e}");
-                std::process::exit(1);
+                exit_with_error("Tag failed: ", &e, agent);
             }
         }
         #[cfg(feature = "ui")]
         Commands::Ui => {
+            if agent {
+                let e = anyhow::anyhow!(
+                    "the TUI is not available in agent mode. Use 'list', 'use', 'install' or 'delete' instead."
+                );
+                exit_with_error("UI failed: ", &e, agent);
+            }
             if let Err(e) = interactive_select() {
-                eprintln!("❌ UI failed: {e}");
-                std::process::exit(1);
+                exit_with_error("UI failed: ", &e, agent);
             }
         }
         Commands::Config { config } => match config {

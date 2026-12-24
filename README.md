@@ -123,7 +123,7 @@ Example output:
 ```
 
 `sjvm` will match the name of the folder resolved by the list command.
-It will use the first match, so name your folders accordingly.
+An exact folder name always wins. If several folders match a partial name, `sjvm` asks you to choose, or uses the first match when stdin is not a terminal. In [agent mode](#agent-mode) this is an error instead.
 
 ### Local Mode
 
@@ -194,6 +194,8 @@ Are you sure you want to delete "jdk-21"? [y/N] y
 ✓ Deleted jdk-21
 ```
 
+Pass `--yes` (`-y`) to skip the confirmation.
+
 The name must be a plain directory name — no path separators or `..` components. `sjvm delete` searches **all** configured `jdks_dirs` directories for the named JDK.
 
 ### Versions
@@ -217,6 +219,26 @@ Example output:
 OpenJDK (Adoptium): 8, 11, 17, 21, 22, 23
 GraalVM CE: 17, 20, 21
 ```
+
+### Agent Mode
+
+For AI agents and scripts, `--agent` (or `SJVM_AGENT=1`) guarantees that `sjvm` never waits for input. When a decision is needed, it changes nothing, explains what to do on stderr and exits with status 1.
+
+```sh
+sjvm --agent use jdk-21
+SJVM_AGENT=1 sjvm install 21
+```
+
+| Command | Behaviour in agent mode |
+|---------|-------------------------|
+| `use` | Several matches are an error that lists the candidates |
+| `install` | Never offers to switch to the new JDK; no progress bar |
+| `delete` | Requires `--yes` |
+| `ui` | Refused |
+
+Errors also include their full chain of causes.
+
+[`skills/sjvm/SKILL.md`](skills/sjvm/SKILL.md) teaches agents how to use `sjvm`. It is plain Markdown and not tied to any tool: copy the `skills/sjvm` folder to wherever your agent loads skills from.
 
 ### UI (Interactive Mode)
 

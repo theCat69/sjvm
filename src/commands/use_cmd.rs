@@ -73,16 +73,45 @@ fn disambiguate(candidates: &[std::path::PathBuf]) -> anyhow::Result<std::path::
     bail!("Too many invalid attempts. Aborting JDK selection.");
 }
 
+/// Describes an ambiguous match, listing every candidate so that the caller can
+/// re-run the command with an unambiguous name.
+fn ambiguous_match_message(version: &str, candidates: &[std::path::PathBuf]) -> String {
+    let mut message = format!("Multiple JDKs match '{version}':");
+    for path in candidates {
+        message.push_str(&format!(
+            "\n  {}  ({})",
+            jdk_display_name(path),
+            path.display()
+        ));
+    }
+
+    let first_name = candidates.first().map(|path| jdk_display_name(path));
+    let same_name = candidates
+        .iter()
+        .all(|path| Some(jdk_display_name(path)) == first_name);
+    message.push_str(if same_name {
+        "\nThese directories share the same name; rename one, or narrow the match with --vendor."
+    } else {
+        "\nRe-run with one of the full directory names above."
+    });
+    message
+}
+
 /// Switches the globally active JDK to the version matching `version`,
 /// optionally filtered by `vendor`.
 ///
 /// # Errors
-/// Returns an error if no JDK matching `version` (and optional vendor) is found
+/// Returns an error if no JDK matching `version` (and optional vendor) is found,
+/// if several match in agent mode,
 /// or if the symlink cannot be updated.
-pub(crate) fn use_version(version: &str, vendor: Option<&Vendor>) -> anyhow::Result<()> {
+pub(crate) fn use_version(
+    version: &str,
+    vendor: Option<&Vendor>,
+    agent: bool,
+) -> anyhow::Result<()> {
     let candidates = find_jdk_by_version(version, vendor)?;
 
-    let jdk_path = resolve_candidate(version, vendor, candidates)?;
+    let jdk_path = resolve_candidate(version, vendor, candidates, agent)?;
 
     switch_to_jdk(&jdk_path)?;
     let jdk_path_display = jdk_path.to_string_lossy();
@@ -93,12 +122,16 @@ pub(crate) fn use_version(version: &str, vendor: Option<&Vendor>) -> anyhow::Res
 /// Prints shell `export` commands to activate the JDK for the current session only.
 ///
 /// # Errors
-/// Returns an error if no JDK matching `version` is found, or if the path
-/// is not valid UTF-8.
-pub(crate) fn use_version_local(version: &str, vendor: Option<&Vendor>) -> anyhow::Result<()> {
+/// Returns an error if no JDK matching `version` is found, if several match in
+/// agent mode, or if the path is not valid UTF-8.
+pub(crate) fn use_version_local(
+    version: &str,
+    vendor: Option<&Vendor>,
+    agent: bool,
+) -> anyhow::Result<()> {
     let candidates = find_jdk_by_version(version, vendor)?;
 
-    let jdk_path = resolve_candidate(version, vendor, candidates)?;
+    let jdk_path = resolve_candidate(version, vendor, candidates, agent)?;
 
     let display_name = jdk_display_name(&jdk_path);
     print_local_env_commands(&jdk_path, &display_name)?;
@@ -106,11 +139,12 @@ pub(crate) fn use_version_local(version: &str, vendor: Option<&Vendor>) -> anyho
 }
 
 /// Resolves a list of candidates to a single JDK path, handling empty / single /
-/// multiple-match cases.
+/// multiple-match cases. In agent mode multiple matches are an error, never a prompt.
 fn resolve_candidate(
     version: &str,
     vendor: Option<&Vendor>,
     candidates: Vec<std::path::PathBuf>,
+    agent: bool,
 ) -> anyhow::Result<std::path::PathBuf> {
     match candidates.len() {
         0 => {
@@ -127,6 +161,7 @@ fn resolve_candidate(
             .into_iter()
             .next()
             .context("BUG: empty candidate list in single-match arm"),
+        _ if agent => bail!(ambiguous_match_message(version, &candidates)),
         _ => disambiguate(&candidates),
     }
 }
@@ -243,7 +278,7 @@ mod tests {
 
     #[test]
     fn test_resolve_candidate_not_found_no_vendor() {
-        let result = resolve_candidate("99", None, vec![]);
+        let result = resolve_candidate("99", None, vec![], false);
         assert!(result.is_err());
         let msg = format!("{}", result.unwrap_err());
         assert!(msg.contains("not found"), "expected 'not found' in: {msg}");
@@ -251,7 +286,7 @@ mod tests {
 
     #[test]
     fn test_resolve_candidate_not_found_with_vendor() {
-        let result = resolve_candidate("999", Some(&Vendor::GraalVm), vec![]);
+        let result = resolve_candidate("999", Some(&Vendor::GraalVm), vec![], false);
         assert!(result.is_err());
         let msg = format!("{}", result.unwrap_err());
         assert!(
@@ -267,9 +302,32 @@ mod tests {
     #[test]
     fn test_resolve_candidate_single_match() {
         let path = PathBuf::from("/usr/lib/jvm/jdk-17");
-        let result = resolve_candidate("17", None, vec![path.clone()]);
+        let result = resolve_candidate("17", None, vec![path.clone()], true);
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), path);
+    }
+
+    #[test]
+    fn test_resolve_candidate_agent_mode_lists_ambiguous_matches() {
+        let candidates = vec![
+            PathBuf::from("/jvms/jdk-17.0.1"),
+            PathBuf::from("/jvms/jdk-17.0.2"),
+        ];
+        let msg = resolve_candidate("17", None, candidates, true)
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("/jvms/jdk-17.0.1"), "got: {msg}");
+        assert!(msg.contains("/jvms/jdk-17.0.2"), "got: {msg}");
+        assert!(msg.contains("full directory names"), "got: {msg}");
+    }
+
+    #[test]
+    fn test_resolve_candidate_agent_mode_explains_identical_names() {
+        let candidates = vec![PathBuf::from("/a/jdk-17"), PathBuf::from("/b/jdk-17")];
+        let msg = resolve_candidate("jdk-17", None, candidates, true)
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("share the same name"), "got: {msg}");
     }
 
     #[test]
