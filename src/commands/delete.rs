@@ -87,8 +87,13 @@ pub(crate) fn delete_jdk(jdk_name: &str) -> Result<PathBuf> {
 
 /// CLI handler for `sjvm delete`.
 ///
-/// Validates the JDK name, then prompts for confirmation before calling [`delete_jdk`].
-pub(crate) fn run_delete(jdk_name: &str) -> Result<()> {
+/// Validates the JDK name, then asks for confirmation before calling [`delete_jdk`].
+/// `yes` skips the confirmation prompt.
+///
+/// # Errors
+/// Returns an error if the name is invalid, if the JDK cannot be deleted, or if
+/// `agent` is set without `yes` — agent mode never prompts and never assumes consent.
+pub(crate) fn run_delete(jdk_name: &str, yes: bool, agent: bool) -> Result<()> {
     // Reject obviously invalid names before prompting for confirmation.
     // This ensures a non-zero exit for obviously-bad inputs even when stdin is a pipe.
     if jdk_name.is_empty()
@@ -101,7 +106,25 @@ pub(crate) fn run_delete(jdk_name: &str) -> Result<()> {
         bail!("Invalid JDK name: {:?}", jdk_name);
     }
 
-    // Prompt for confirmation
+    if !yes && agent {
+        bail!(
+            "Refusing to delete '{jdk_name}' without confirmation. Nothing was deleted. \
+             If the deletion is intended, re-run with --yes."
+        );
+    }
+
+    if yes || confirm_delete(jdk_name)? {
+        delete_jdk(jdk_name)?;
+        println!("✅ Deleted {jdk_name}");
+    } else {
+        println!("Aborted.");
+    }
+
+    Ok(())
+}
+
+/// Asks the user to confirm the deletion on stdin. Anything but `y` means no.
+fn confirm_delete(jdk_name: &str) -> Result<bool> {
     print!("Are you sure you want to delete \"{jdk_name}\"? [y/N] ");
     io::stdout().flush().context("Failed to flush stdout")?;
 
@@ -110,14 +133,7 @@ pub(crate) fn run_delete(jdk_name: &str) -> Result<()> {
         .read_line(&mut answer)
         .context("Failed to read confirmation")?;
 
-    if answer.trim().eq_ignore_ascii_case("y") {
-        delete_jdk(jdk_name)?;
-        println!("✅ Deleted {jdk_name}");
-    } else {
-        println!("Aborted.");
-    }
-
-    Ok(())
+    Ok(answer.trim().eq_ignore_ascii_case("y"))
 }
 
 // ---------------------------------------------------------------------------

@@ -46,7 +46,9 @@ pub(crate) fn validate_install_version(s: &str) -> Result<String, String> {
 /// 2. Otherwise: resolves `os` and `arch` (auto-detected unless overridden), queries
 ///    the vendor API for download metadata, then downloads, verifies, extracts, and
 ///    moves the JDK into the first configured `jdks_dirs`.
-/// 3. Optionally switches to the newly installed JDK when running in a terminal.
+/// 3. Offers to switch to the newly installed JDK when running in a terminal.
+///
+/// In agent mode (`agent`), the progress bar is hidden and no switch is offered.
 pub(crate) fn run_install(
     version: &str,
     vendor: &Vendor,
@@ -54,6 +56,7 @@ pub(crate) fn run_install(
     arch_override: Option<&str>,
     force: bool,
     local_archive: Option<PathBuf>,
+    agent: bool,
 ) -> Result<()> {
     // Use the first configured JDK directory as the installation root.
     let install_dir = PathBuf::from(
@@ -101,7 +104,11 @@ pub(crate) fn run_install(
     let artifact_version = request.artifact.version;
 
     // Set up the progress bar.
-    let pb = ProgressBar::new(0);
+    let pb = if agent {
+        ProgressBar::hidden()
+    } else {
+        ProgressBar::new(0)
+    };
     pb.set_style(
         ProgressStyle::with_template(
             "{spinner:.green} [{elapsed_precise}] [{wide_bar:.cyan/blue}] \
@@ -138,7 +145,7 @@ pub(crate) fn run_install(
     );
 
     // Post-install: offer to switch when running interactively.
-    if io::stdin().is_terminal() {
+    if should_offer_switch(agent, io::stdin().is_terminal()) {
         print!("Switch to the newly installed JDK now? [y/N] ");
         use std::io::Write as _;
         io::stdout().flush().context("Failed to flush stdout")?;
@@ -155,6 +162,11 @@ pub(crate) fn run_install(
     }
 
     Ok(())
+}
+
+/// Whether to ask the user to switch to the JDK that was just installed.
+fn should_offer_switch(agent: bool, stdin_is_terminal: bool) -> bool {
+    !agent && stdin_is_terminal
 }
 
 /// Installs a JDK from a local `.tar.gz` archive, bypassing vendor API and network.
@@ -364,7 +376,15 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_install_version;
+    use super::{should_offer_switch, validate_install_version};
+
+    #[test]
+    fn test_should_offer_switch_only_for_interactive_users() {
+        assert!(should_offer_switch(false, true));
+        assert!(!should_offer_switch(false, false));
+        assert!(!should_offer_switch(true, true));
+        assert!(!should_offer_switch(true, false));
+    }
 
     #[test]
     fn test_validate_install_version_accepts_8_to_25() {

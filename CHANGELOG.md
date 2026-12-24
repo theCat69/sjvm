@@ -8,8 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Agent mode (`--agent` or `SJVM_AGENT=1`): sjvm never prompts. Ambiguous `use` matches, `delete` without `--yes` and `ui` fail with an actionable error; `install` does not offer to switch; errors include their full cause chain
+- `sjvm delete --yes` (`-y`) skips the confirmation prompt
+- `skills/sjvm/SKILL.md`: a harness-agnostic skill that teaches agents how to use sjvm
+
 ### Fixed
 
+- `sjvm use` now prefers an exact directory name over substring matches, so `jdk-17` can be selected when `jdk-17.0.1` is also installed
+- `sjvm use` accepts `+` in names, as found in upstream JDK directories such as `jdk-21.0.2+13`
 - `sjvm list` no longer errors on first run when symlink does not exist yet
 - `sjvm delete` now searches all configured `jdks_dirs`, not just the first
 - `jdk_switcher`: canonicalize fallback removed — configured dirs that do not exist are safely skipped instead of falling back to raw string comparison
