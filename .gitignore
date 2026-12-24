@@ -4,3 +4,4 @@
 .opencode/package-lock.json
 .env
 *.env
+/.openidea/
